@@ -161,7 +161,15 @@
   }
 
   async function importFiles(files) {
-    files = Array.from(files).filter((f) => f.size > 0);
+    // 不限制选择器的文件类型（旧版 iOS 会把能播的文件变灰），在这里再筛选
+    const AUDIO_EXT = /\.(mp3|m4a|m4b|aac|wav|aif|aiff|caf|flac|ogg|oga|opus|mp4|amr|3gp)$/i;
+    const all = Array.from(files);
+    files = all.filter((f) => f.size > 0 && ((f.type || '').indexOf('audio/') === 0 || AUDIO_EXT.test(f.name)));
+    const rejected = all.length - files.length;
+    if (rejected) {
+      const band = all.some((f) => /\.band$/i.test(f.name) || f.size === 0);
+      toast(band ? '库乐队的工程文件不能直接播放，请先在库乐队里导出成歌曲' : `有 ${rejected} 个不是音频文件，已跳过`);
+    }
     if (!files.length) return;
     const box = $('importProgress');
     box.hidden = false;
