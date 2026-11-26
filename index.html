@@ -118,8 +118,21 @@
     <button class="grabber" id="playerClose" aria-label="收起">
       <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
     </button>
-    <div class="art" id="art">
-      <div class="bars" id="bars"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <div class="deck" id="art">
+      <div class="platter">
+        <div class="record" id="record">
+          <div class="disc-label"><span class="dl-brand">随身听</span><span class="dl-title" id="labelTitle"></span><span class="dl-rpm">33⅓</span></div>
+        </div>
+        <div class="sheen"></div>
+        <div class="spindle"></div>
+      </div>
+      <svg class="tonearm" viewBox="0 0 120 260" aria-hidden="true">
+        <circle cx="90" cy="30" r="22" fill="#3a3129" stroke="#5a4b3d" stroke-width="2"/>
+        <circle cx="90" cy="30" r="9" fill="#cfc3b4"/>
+        <rect x="80" y="2" width="20" height="16" rx="4" fill="#2a231d" stroke="#5a4b3d" stroke-width="1.5"/>
+        <path d="M90 30 L90 170 Q90 196 72 214" fill="none" stroke="#d9cdbd" stroke-width="5" stroke-linecap="round"/>
+        <g transform="rotate(38 72 214)"><rect x="60" y="208" width="24" height="34" rx="4" fill="#c9bcab"/><rect x="66" y="238" width="12" height="8" rx="2" fill="#e0a458"/></g>
+      </svg>
     </div>
     <div class="np">
       <div class="np-context" id="npContext"></div>

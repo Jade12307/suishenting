@@ -599,6 +599,7 @@
     $('mini').hidden = false;
     $('miniTitle').textContent = titleOf(t.name);
     $('npTitle').textContent = titleOf(t.name);
+    $('labelTitle').textContent = titleOf(t.name).replace(/^\d+[\s._-]*/, '') || titleOf(t.name);
     $('npContext').textContent = `${contextName()} · 第 ${state.queueIndex + 1} / ${state.queue.length} 首`;
     updateOptions();
     updatePlayState();
