@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15120f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="随身听">
+<title>随身听</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header class="top">
+    <h1 id="viewTitle">全部音频</h1>
+    <div class="top-actions">
+      <button class="icon-btn" id="backBtn" hidden aria-label="返回">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <label class="btn primary" id="importBtn">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        <span>导入</span>
+        <input type="file" id="fileInput" multiple accept="audio/*,.m4a,.mp3,.wav,.aac,.flac,.ogg,.opus,.caf,.aiff">
+      </label>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+  <div id="importProgress" class="import-progress" hidden>
+    <div class="ip-text" id="ipText">正在导入…</div>
+    <div class="ip-bar"><div id="ipFill"></div></div>
+  </div>
+
+  <main id="main">
+    <!-- 全部 -->
+    <section id="viewLibrary" class="view">
+      <div class="search">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+        <input id="searchInput" type="search" placeholder="搜索文件名" autocomplete="off">
+      </div>
+      <div id="resumeCard"></div>
+      <ul id="libraryList" class="list"></ul>
+      <div id="libraryEmpty" class="empty" hidden>
+        <div class="empty-mark"><span></span><span></span><span></span><span></span><span></span></div>
+        <p class="empty-title">还没有音频</p>
+        <p class="empty-sub">点右上角“导入”，从“文件”App 里选择 mp3、m4a、wav 等音频。可以一次选多个。导入后存在手机上，没有网络也能听。</p>
+      </div>
+    </section>
+
+    <!-- 歌单列表 -->
+    <section id="viewPlaylists" class="view" hidden>
+      <button class="new-playlist" id="newPlaylistBtn">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        新建歌单
+      </button>
+      <ul id="playlistList" class="list"></ul>
+      <div id="playlistsEmpty" class="empty" hidden>
+        <p class="empty-title">还没有歌单</p>
+        <p class="empty-sub">把几首音频组合成一个歌单，比如“背景音乐”“武士会”。同一首可以放进多个歌单，手机上只存一份。</p>
+      </div>
+    </section>
+
+    <!-- 单个歌单 -->
+    <section id="viewPlaylist" class="view" hidden>
+      <div class="pl-head">
+        <div class="pl-meta" id="plMeta"></div>
+        <div class="pl-actions">
+          <button class="btn primary" id="plPlayBtn">
+            <svg viewBox="0 0 24 24" class="fill"><path d="M8 5.5v13l11-6.5z"/></svg>
+            <span>播放</span>
+          </button>
+          <button class="btn" id="plAddBtn">添加</button>
+          <button class="btn" id="plSortBtn">排序</button>
+          <button class="btn" id="plMoreBtn" aria-label="更多">···</button>
+        </div>
+      </div>
+      <ul id="plTrackList" class="list"></ul>
+      <div id="plEmpty" class="empty" hidden>
+        <p class="empty-title">歌单是空的</p>
+        <p class="empty-sub">点“添加”，从已导入的音频里挑选。</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 迷你播放条 -->
+  <div id="mini" class="mini" hidden>
+    <div class="mini-progress"><div id="miniFill"></div></div>
+    <button class="mini-body" id="miniOpen">
+      <div class="mini-title" id="miniTitle"></div>
+      <div class="mini-sub" id="miniSub"></div>
+    </button>
+    <button class="icon-btn big" id="miniPlay" aria-label="播放或暂停"></button>
+    <button class="icon-btn" id="miniNext" aria-label="下一首">
+      <svg viewBox="0 0 24 24" class="fill"><path d="M6 6l9 6-9 6zM16 6h2v12h-2z"/></svg>
+    </button>
+  </div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="library">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      <span>全部</span>
+    </button>
+    <button class="tab" data-tab="playlists">
+      <svg viewBox="0 0 24 24"><path d="M4 6h11M4 11h11M4 16h7"/><circle cx="17.5" cy="16.5" r="2.5"/><path d="M20 16.5V7l-2.5 1"/></svg>
+      <span>歌单</span>
+    </button>
+  </nav>
+</div>
+
+<!-- 全屏播放器 -->
+<div id="player" class="player" hidden aria-modal="true" role="dialog">
+  <div class="player-inner">
+    <button class="grabber" id="playerClose" aria-label="收起">
+      <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+    </button>
+    <div class="art" id="art">
+      <div class="bars" id="bars"><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    </div>
+    <div class="np">
+      <div class="np-context" id="npContext"></div>
+      <div class="np-title" id="npTitle"></div>
+    </div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="播放进度">
+      <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+    </div>
+    <div class="controls">
+      <button class="icon-btn" id="prevBtn" aria-label="上一首">
+        <svg viewBox="0 0 24 24" class="fill"><path d="M18 6l-9 6 9 6zM6 6h2v12H6z"/></svg>
+      </button>
+      <button class="icon-btn skip" id="back15" aria-label="后退15秒">
+        <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4h4"/></svg>
+        <span>15</span>
+      </button>
+      <button class="play-btn" id="playBtn" aria-label="播放或暂停"></button>
+      <button class="icon-btn skip" id="fwd30" aria-label="前进30秒">
+        <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4h-4"/></svg>
+        <span>30</span>
+      </button>
+      <button class="icon-btn" id="nextBtn" aria-label="下一首">
+        <svg viewBox="0 0 24 24" class="fill"><path d="M6 6l9 6-9 6zM16 6h2v12h-2z"/></svg>
+      </button>
+    </div>
+    <div class="options">
+      <button class="opt" id="modeBtn"><span class="opt-icon" id="modeIcon"></span><span class="opt-label" id="modeLabel"></span></button>
+      <button class="opt" id="rateBtn"><span class="opt-icon rate" id="rateValue">1.0×</span><span class="opt-label">倍速</span></button>
+      <button class="opt" id="sleepBtn"><span class="opt-icon" id="sleepIcon">
+        <svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></span><span class="opt-label" id="sleepLabel">定时关闭</span></button>
+      <button class="opt" id="queueBtn"><span class="opt-icon"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span><span class="opt-label">播放列表</span></button>
+    </div>
+  </div>
+</div>
+
+<!-- 底部弹出面板 -->
+<div id="sheet" class="sheet-wrap" hidden>
+  <div class="sheet-backdrop" id="sheetBackdrop"></div>
+  <div class="sheet" role="dialog" aria-modal="true">
+    <div class="sheet-title" id="sheetTitle"></div>
+    <div class="sheet-body" id="sheetBody"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<audio id="audio" preload="metadata" playsinline></audio>
+<script src="app.js"></script>
+</body>
+</html>
