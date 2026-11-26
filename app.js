@@ -3,6 +3,16 @@
   'use strict';
 
   const $ = (id) => document.getElementById(id);
+  const attrOf = (el, sel, key) => { const n = el && el.closest ? el.closest(sel) : null; return n ? n.dataset[key] : undefined; };
+  // 旧系统（iOS 12 等）不支持 flex 布局的 gap，检测后给页面加标记，用外边距代替
+  (function () {
+    const d = document.createElement('div');
+    d.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+    d.appendChild(document.createElement('div')); d.appendChild(document.createElement('div'));
+    document.documentElement.appendChild(d);
+    const ok = d.scrollHeight === 1; d.remove();
+    if (!ok) document.documentElement.classList.add('no-flexgap');
+  })();
   const audio = $('audio');
 
   const ICON = {
@@ -127,6 +137,15 @@
   }
 
   /* ---------------- 导入 ---------------- */
+  function readAsBuffer(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(file);
+    });
+  }
+
   function probeDuration(blob) {
     return new Promise((resolve) => {
       const a = new Audio();
@@ -157,7 +176,13 @@
         const id = uid();
         const duration = await probeDuration(f);
         const track = { id, name: f.name, size: f.size, type: f.type || '', duration, pos: 0, addedAt: Date.now(), lastPlayedAt: 0 };
-        await store.put('blobs', f, id);
+        try {
+          await store.put('blobs', f, id);
+        } catch (blobErr) {
+          // 部分旧版 Safari 不能直接存文件对象，改存二进制数据
+          const buf = await readAsBuffer(f);
+          await store.put('blobs', { buf, type: f.type || '' }, id);
+        }
         await store.put('tracks', track);
         state.tracks.set(id, track);
         ok++;
@@ -212,7 +237,7 @@
          </div>`
       : `<button class="row-more" data-act="more" data-id="${t.id}" aria-label="更多">${ICON.more}</button>`;
     return `<li class="row ${isCur ? 'playing' : ''} ${isCur && audio.paused ? 'paused' : ''}">
-      <button class="row-main" data-act="play" data-id="${t.id}" data-idx="${opts.idx ?? ''}">
+      <button class="row-main" data-act="play" data-id="${t.id}" data-idx="${opts.idx != null ? opts.idx : ''}">
         <div class="row-title">${esc(titleOf(t.name))}</div>
         <div class="row-sub">${sub}</div>
       </button>${right}</li>`;
@@ -322,7 +347,7 @@
       <p class="sheet-note" style="margin-top:10px">${fmtSize(t.size)} · ${fmt(t.duration)}</p>`,
     (body) => {
       body.onclick = (e) => {
-        const a = e.target.closest('[data-a]')?.dataset.a;
+        const a = attrOf(e.target, '[data-a]', 'a');
         if (!a) return;
         if (a === 'addto') addToPlaylistSheet([id]);
         if (a === 'restart') { closeSheet(); t.pos = 0; store.put('tracks', t); playFromView(id); }
@@ -351,7 +376,7 @@
           askText('新建歌单', '', (name) => { const p = createPlaylist(name); addIds(p, ids); }, '比如：背景音乐');
           return;
         }
-        const plId = e.target.closest('[data-pl]')?.dataset.pl;
+        const plId = attrOf(e.target, '[data-pl]', 'pl');
         if (plId) { closeSheet(); addIds(state.playlists.get(plId), ids); }
       };
     });
@@ -410,7 +435,7 @@
       <p class="sheet-note" style="margin-top:10px">删除歌单不会删除里面的音频。</p>`,
     (body) => {
       body.onclick = (e) => {
-        const a = e.target.closest('[data-a]')?.dataset.a;
+        const a = attrOf(e.target, '[data-a]', 'a');
         if (a === 'rename') askText('重命名歌单', p.name, (name) => { p.name = name; store.put('playlists', p); render(); updateNowPlaying(); });
         if (a === 'delete') confirmSheet('删除这个歌单？', `“${esc(p.name)}”会被删除，里面的音频仍保留在“全部”里。`, '删除', async () => {
           state.playlists.delete(id); await store.del('playlists', id);
@@ -467,7 +492,8 @@
     const t = state.tracks.get(id);
     if (!t) return;
     if (state.currentId && state.currentId !== id) savePos(true);
-    const blob = await store.get('blobs', id);
+    let blob = await store.get('blobs', id);
+    if (blob && !(blob instanceof Blob) && blob.buf) blob = new Blob([blob.buf], { type: blob.type || t.type || '' });
     if (!blob) { toast('找不到这个文件，请重新导入'); return; }
     state.queueIndex = index;
     state.currentId = id;
@@ -573,7 +599,7 @@
   let seeking = false;
   function updateProgress() {
     const cur = audio.currentTime || 0;
-    const dur = isFinite(audio.duration) ? audio.duration : (state.tracks.get(state.currentId)?.duration || 0);
+    const dur = isFinite(audio.duration) ? audio.duration : ((state.tracks.get(state.currentId) || {}).duration || 0);
     const p = dur ? (cur / dur) * 100 : 0;
     $('miniFill').style.width = p + '%';
     if (!seeking) {
@@ -590,7 +616,7 @@
 
   function contextName() {
     if (state.contextId === 'all') return '全部音频';
-    return state.playlists.get(state.contextId)?.name || '全部音频';
+    return (state.playlists.get(state.contextId) || {}).name || '全部音频';
   }
 
   function updateNowPlaying() {
@@ -663,12 +689,12 @@
   function sleepSheet() {
     const opts = [[15, '15 分钟'], [30, '30 分钟'], [45, '45 分钟'], [60, '60 分钟'], ['track', '播完本首后'], ['off', '关闭定时']];
     openSheet('定时关闭', opts.map(([v, l]) => {
-      const on = (v === 'track' && state.sleep?.type === 'track');
+      const on = (v === 'track' && (state.sleep && state.sleep.type) === 'track');
       return `<button class="sheet-item ${on ? 'on' : ''}" data-v="${v}"><span class="grow">${l}</span>${on ? `<span class="check">${ICON.check}</span>` : ''}</button>`;
-    }).join('') + (state.sleep?.type === 'time' ? `<p class="sheet-note" style="margin-top:10px">当前：${sleepText()}停止</p>` : ''),
+    }).join('') + ((state.sleep && state.sleep.type) === 'time' ? `<p class="sheet-note" style="margin-top:10px">当前：${sleepText()}停止</p>` : ''),
     (body) => {
       body.onclick = (e) => {
-        const v = e.target.closest('[data-v]')?.dataset.v;
+        const v = attrOf(e.target, '[data-v]', 'v');
         if (!v) return;
         closeSheet();
         if (v === 'off') { clearSleep(); toast('已关闭定时'); }
@@ -684,7 +710,7 @@
       `<button class="sheet-item ${r === settings.rate ? 'on' : ''}" data-r="${r}"><span class="grow">${r === 1 ? '1.0× 正常' : r + '×'}</span>${r === settings.rate ? `<span class="check">${ICON.check}</span>` : ''}</button>`
     ).join(''), (body) => {
       body.onclick = (e) => {
-        const r = e.target.closest('[data-r]')?.dataset.r;
+        const r = attrOf(e.target, '[data-r]', 'r');
         if (!r) return;
         closeSheet();
         settings.rate = Number(r); saveSettings();
@@ -704,7 +730,7 @@
       return `<button class="sheet-item ${on ? 'on' : ''}" data-i="${i}"><span class="grow">${i + 1}. ${esc(titleOf(t.name))}</span>${on ? `<span class="eq"><i></i><i></i><i></i></span>` : ''}</button>`;
     }).join(''), (body) => {
       body.onclick = (e) => {
-        const i = e.target.closest('[data-i]')?.dataset.i;
+        const i = attrOf(e.target, '[data-i]', 'i');
         if (i == null) return;
         closeSheet(); loadTrack(Number(i), true);
       };
@@ -803,7 +829,7 @@
     const used = Array.from(state.tracks.values()).reduce((s, t) => s + t.size, 0);
     let txt = `${state.tracks.size} 个音频 · 占用 ${fmtSize(used)}`;
     try {
-      if (navigator.storage?.estimate) {
+      if (navigator.storage && navigator.storage.estimate) {
         const est = await navigator.storage.estimate();
         if (est.quota) txt += ` · 可用约 ${fmtSize(Math.max(0, est.quota - est.usage))}`;
       }
@@ -829,7 +855,7 @@
     updatePlayState();
     render();
     showStorage();
-    if (db && navigator.storage?.persist) { navigator.storage.persist().catch(() => {}); }
+    if (db && navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(() => {}); }
     if ('serviceWorker' in navigator && location.protocol === 'https:' && db) {
       navigator.serviceWorker.register('sw.js').catch(() => {});
     }

@@ -70,7 +70,7 @@ svg.fill { fill: currentColor; stroke: none; }
 .btn.danger { color: var(--danger); }
 .btn:active { transform: scale(0.97); }
 #importBtn { position: relative; overflow: hidden; }
-#importBtn input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+#importBtn input { position: absolute; top: 0; right: 0; bottom: 0; left: 0; opacity: 0; width: 100%; cursor: pointer; }
 
 .icon-btn {
   width: 44px; height: 44px; border-radius: 50%;
@@ -207,7 +207,7 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
 
 /* 全屏播放器 */
 .player {
-  position: fixed; inset: 0; z-index: 50;
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 50;
   background: radial-gradient(120% 70% at 50% 18%, #3a2918 0%, #1b1511 55%, var(--bg) 100%);
   overflow-y: auto;
   animation: up 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -221,18 +221,18 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
 .grabber { align-self: center; width: 64px; height: 40px; color: var(--muted); display: flex; align-items: center; justify-content: center; }
 .grabber svg { width: 28px; height: 28px; }
 .deck {
-  position: relative; width: min(80vw, 330px); aspect-ratio: 1; margin: 6px auto 24px;
+  position: relative; width: 80vw; height: 80vw; max-width: 330px; max-height: 330px; margin: 6px auto 24px;
   border-radius: 26px; padding: 6%;
   background: linear-gradient(155deg, #3b2c1e 0%, #241b13 60%, #1c150f 100%);
   border: 1px solid rgba(224, 164, 88, 0.16);
   box-shadow: 0 30px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 240, 220, 0.06);
 }
 .platter {
-  position: relative; width: 86%; aspect-ratio: 1; border-radius: 50%;
+  position: relative; width: 86%; height: 86%; border-radius: 50%;
   background: #0c0b0a; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6), 0 0 0 4px #2a231d;
 }
 .record {
-  position: absolute; inset: 2%; border-radius: 50%;
+  position: absolute; top: 2%; right: 2%; bottom: 2%; left: 2%; border-radius: 50%;
   background:
     radial-gradient(circle, transparent 0 34%, rgba(0,0,0,0.0) 34%),
     repeating-radial-gradient(circle, #141312 0 1.2px, #1c1a18 1.6px 2.4px, #121110 2.8px 3.4px),
@@ -241,7 +241,7 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
   animation: spin 1.8s linear infinite; animation-play-state: paused;
 }
 .record::before {
-  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: 50%;
   background: radial-gradient(circle, transparent 0 35%, #0e0d0c 35.5% 37%, transparent 37.5% 95%, #0b0a09 96%);
 }
 .playing-state .record { animation-play-state: running; }
@@ -257,13 +257,13 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
 .dl-title { top: 58%; font-size: 12px; font-weight: 700; line-height: 1.2; }
 .dl-rpm { top: 76%; font-size: 9px; font-weight: 600; opacity: 0.6; }
 .sheen {
-  position: absolute; inset: 2%; border-radius: 50%; pointer-events: none;
+  position: absolute; top: 2%; right: 2%; bottom: 2%; left: 2%; border-radius: 50%; pointer-events: none;
   background: conic-gradient(from 20deg, transparent 0deg, rgba(255,255,255,0.07) 30deg, transparent 70deg, transparent 180deg, rgba(255,255,255,0.05) 215deg, transparent 255deg);
   -webkit-mask: radial-gradient(circle, transparent 0 18%, #000 18.5%);
   mask: radial-gradient(circle, transparent 0 18%, #000 18.5%);
 }
 .spindle {
-  position: absolute; left: 50%; top: 50%; width: 3.2%; aspect-ratio: 1; border-radius: 50%;
+  position: absolute; left: 50%; top: 50%; width: 3.2%; height: 3.2%; border-radius: 50%;
   transform: translate(-50%, -50%); background: #d9cdbd; box-shadow: 0 0 0 2px rgba(0,0,0,0.35);
 }
 .tonearm {
@@ -322,8 +322,8 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
 .opt-label { font-size: var(--text-xs); font-weight: 600; white-space: nowrap; }
 
 /* 底部面板 */
-.sheet-wrap { position: fixed; inset: 0; z-index: 80; display: flex; flex-direction: column; justify-content: flex-end; }
-.sheet-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.55); animation: fade 0.2s; }
+.sheet-wrap { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 80; display: flex; flex-direction: column; justify-content: flex-end; }
+.sheet-backdrop { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: rgba(0, 0, 0, 0.55); animation: fade 0.2s; }
 @keyframes fade { from { opacity: 0; } }
 .sheet {
   position: relative; max-height: 82vh; display: flex; flex-direction: column;
@@ -370,3 +370,27 @@ main { flex: 1; padding: 0 18px calc(var(--tabs-h) + var(--mini-h) + var(--safe-
 .storage { margin-top: 22px; text-align: center; font-size: var(--text-xs); color: var(--faint); }
 
 .sheet-open .toast { top: calc(var(--safe-top) + 16px); bottom: auto; }
+
+/* 旧系统（iOS 12）不支持 flex gap：用外边距代替 */
+.no-flexgap .top > * + *, .no-flexgap .top-actions > * + * { margin-left: 8px; }
+.no-flexgap .btn > * + * { margin-left: 6px; }
+.no-flexgap .search > * + * { margin-left: 8px; }
+.no-flexgap .resume > * + * { margin-left: 14px; }
+.no-flexgap .row > * + *, .no-flexgap .sheet-item > * + * { margin-left: 12px; }
+.no-flexgap .row-sub > * + * { margin-left: 8px; }
+.no-flexgap .eq > * + * { margin-left: 2px; }
+.no-flexgap .sort-btns > * + * { margin-left: 2px; }
+.no-flexgap .empty-mark > * + * { margin-left: 6px; }
+.no-flexgap .new-playlist > * + * { margin-left: 10px; }
+.no-flexgap .pl-actions > * { margin: 0 8px 8px 0; }
+.no-flexgap .mini > * + * { margin-left: 4px; }
+.no-flexgap .tab > * + * { margin-top: 2px; }
+.no-flexgap .opt > * + * { margin-top: 6px; }
+.no-flexgap .sheet-buttons > * + * { margin-left: 10px; }
+
+/* 平板（如 iPad mini）：内容居中，不铺满整屏 */
+@media (min-width: 700px) {
+  .top, main { max-width: 640px; margin-left: auto; margin-right: auto; width: 100%; }
+  .mini { max-width: 620px; margin: 0 auto; }
+  .player .deck { width: 360px; height: 360px; max-width: 360px; max-height: 360px; }
+}
