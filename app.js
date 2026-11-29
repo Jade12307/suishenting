@@ -37,18 +37,21 @@
 
   /* ---------------- 存储层：IndexedDB，失败时退回内存 ---------------- */
   const DB_NAME = 'suishenting';
+  const APP_VERSION = 'v5 · 2026-11-28';
   let db = null;
   let memory = null; // 预览环境下的内存存储
 
   function openDB() {
     return new Promise((resolve) => {
       let req;
-      try { req = indexedDB.open(DB_NAME, 1); } catch (e) { resolve(null); return; }
+      try { req = indexedDB.open(DB_NAME, 2); } catch (e) { resolve(null); return; }
       req.onupgradeneeded = () => {
         const d = req.result;
         if (!d.objectStoreNames.contains('tracks')) d.createObjectStore('tracks', { keyPath: 'id' });
         if (!d.objectStoreNames.contains('blobs')) d.createObjectStore('blobs');
         if (!d.objectStoreNames.contains('playlists')) d.createObjectStore('playlists', { keyPath: 'id' });
+        // v2：唱片中心贴纸照片，键为 't:曲目id' 或 'p:歌单id'
+        if (!d.objectStoreNames.contains('photos')) d.createObjectStore('photos');
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
@@ -80,6 +83,10 @@
       if (memory) return memory[name].get(key);
       return tx(name, 'readonly', (s) => s.get(key));
     },
+    async keys(name) {
+      if (memory) return Array.from(memory[name].keys());
+      return tx(name, 'readonly', (s) => (s.getAllKeys ? s.getAllKeys() : null));
+    },
     async del(name, key) {
       if (memory) { memory[name].delete(key); return; }
       return tx(name, 'readwrite', (s) => s.delete(key));
@@ -103,7 +110,7 @@
   const settings = loadSettings();
 
   function loadSettings() {
-    const def = { rate: 1, mode: 'order', lastId: null, lastContext: 'all' };
+    const def = { rate: 1, mode: 'order', lastId: null, lastContext: 'all', autoOpen: true };
     try { return Object.assign(def, JSON.parse(localStorage.getItem('sst-settings') || '{}')); }
     catch (e) { return def; }
   }
@@ -271,7 +278,7 @@
         </span></button>`;
       $('resumeBtn').onclick = () => {
         const ids = ctx ? ctx.trackIds.filter((id) => state.tracks.has(id)) : sortedTracks().map((t) => t.id);
-        playQueue(ids, Math.max(0, ids.indexOf(last.id)), ctx ? ctx.id : 'all');
+        playQueue(ids, Math.max(0, ids.indexOf(last.id)), ctx ? ctx.id : 'all', true);
       };
     } else card.innerHTML = '';
   }
@@ -439,17 +446,23 @@
     const p = state.playlists.get(id);
     openSheet(p.name, `
       <button class="sheet-item" data-a="rename">重命名</button>
+      <button class="sheet-item" data-a="photo">设置唱片照片</button>
+      ${photoKeys.has('p:' + id) ? '<button class="sheet-item" data-a="unphoto">移除唱片照片</button>' : ''}
       <button class="sheet-item danger" data-a="delete">删除歌单</button>
       <p class="sheet-note" style="margin-top:10px">删除歌单不会删除里面的音频。</p>`,
     (body) => {
       body.onclick = (e) => {
         const a = attrOf(e.target, '[data-a]', 'a');
+        if (a === 'photo') { closeSheet(); pickPhoto('p:' + id); }
+        if (a === 'unphoto') { closeSheet(); removePhoto('p:' + id); }
         if (a === 'rename') askText('重命名歌单', p.name, (name) => { p.name = name; store.put('playlists', p); render(); updateNowPlaying(); });
         if (a === 'delete') confirmSheet('删除这个歌单？', `“${esc(p.name)}”会被删除，里面的音频仍保留在“全部”里。`, '删除', async () => {
           state.playlists.delete(id); await store.del('playlists', id);
+          try { await store.del('photos', 'p:' + id); } catch (e) { /* 忽略 */ }
+          photoKeys.delete('p:' + id);
           if (state.contextId === id) state.contextId = 'all';
           if (state.view === 'playlist') setView('playlists'); else render();
-          toast('歌单已删除');
+          refreshLabel(); toast('歌单已删除');
         });
       };
     });
@@ -460,17 +473,360 @@
       audio.pause(); audio.removeAttribute('src'); audio.load();
       state.currentId = null; state.queue = []; state.queueIndex = -1;
       $('mini').hidden = true; $('player').hidden = true;
+      currentBlob = null;
     }
     state.queue = state.queue.filter((x) => x !== id);
     state.tracks.delete(id);
     await store.del('tracks', id);
     await store.del('blobs', id);
+    try { await store.del('photos', 't:' + id); await store.del('photos', 'e:' + id); } catch (e) { /* 忽略 */ }
+    photoKeys.delete('t:' + id);
     for (const p of state.playlists.values()) {
       if (p.trackIds.includes(id)) { p.trackIds = p.trackIds.filter((x) => x !== id); store.put('playlists', p); }
     }
     if (settings.lastId === id) { settings.lastId = null; saveSettings(); }
-    render(); showStorage(); toast('已删除');
+    refreshLabel(); render(); showStorage(); toast('已删除');
   }
+
+  /* ---------------- 唱片中心照片 ---------------- */
+  // 键：'t:曲目id'（这首歌）、'p:歌单id'（歌单）、'e:曲目id'（音频文件内嵌封面，或 {none:true} 表示没有）
+  const photoKeys = new Set();
+  let labelUrl = null, labelKey = null, labelSeq = 0;
+  let currentBlob = null; // 当前播放的音频文件，提取内嵌封面时复用
+
+  function photoBlob(v) {
+    if (!v || v.none) return null;
+    if (v instanceof Blob) return v;
+    if (v.buf) return new Blob([v.buf], { type: v.type || 'image/jpeg' });
+    return null;
+  }
+  async function putPhoto(key, blob) {
+    try { await store.put('photos', blob, key); }
+    catch (e) {
+      // 旧版 Safari 存不了 Blob 时改存二进制
+      const buf = await readAsBuffer(blob);
+      await store.put('photos', { buf, type: blob.type || 'image/jpeg' }, key);
+    }
+    photoKeys.add(key);
+  }
+  async function removePhoto(key) {
+    try { await store.del('photos', key); } catch (e) { /* 忽略 */ }
+    photoKeys.delete(key);
+    refreshLabel(true);
+  }
+
+  // 图片 → 居中裁成正方形 → 512×512 JPEG
+  function loadImage(blob) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => resolve({ img, url });
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片无法解码')); };
+      img.src = url;
+    });
+  }
+  function canvasToJpeg(c, q) {
+    return new Promise((resolve, reject) => {
+      if (c.toBlob) { c.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob'))), 'image/jpeg', q); return; }
+      const bin = atob(c.toDataURL('image/jpeg', q).split(',')[1]);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      resolve(new Blob([u8], { type: 'image/jpeg' }));
+    });
+  }
+  async function squareJpeg(blob, size) {
+    const loaded = await loadImage(blob);
+    try {
+      const img = loaded.img;
+      const w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+      if (!w || !h) throw new Error('图片尺寸为 0');
+      const side = Math.min(w, h);
+      const c = document.createElement('canvas');
+      c.width = size; c.height = size;
+      const g = c.getContext('2d');
+      g.fillStyle = '#1b140c'; g.fillRect(0, 0, size, size);
+      g.imageSmoothingEnabled = true;
+      g.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+      return await canvasToJpeg(c, 0.82);
+    } finally { URL.revokeObjectURL(loaded.url); }
+  }
+
+  /* 内嵌封面：mp3 的 ID3v2 APIC，m4a/mp4 的 covr */
+  const readU8 = (blob, start, end) => readAsBuffer(blob.slice(start, end)).then((b) => new Uint8Array(b));
+  const u32 = (b, i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+  const syncsafe = (b, i) => ((b[i] & 0x7f) << 21) | ((b[i + 1] & 0x7f) << 14) | ((b[i + 2] & 0x7f) << 7) | (b[i + 3] & 0x7f);
+  const fourcc = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+  function imageType(b, i) {
+    if (b[i] === 0xff && b[i + 1] === 0xd8) return 'image/jpeg';
+    if (b[i] === 0x89 && b[i + 1] === 0x50 && b[i + 2] === 0x4e && b[i + 3] === 0x47) return 'image/png';
+    if (b[i] === 0x47 && b[i + 1] === 0x49 && b[i + 2] === 0x46) return 'image/gif';
+    if (b[i] === 0x42 && b[i + 1] === 0x4d) return 'image/bmp';
+    return '';
+  }
+  function imgFrom(b, start, end) {
+    if (end - start < 64) return null;
+    const type = imageType(b, start);
+    if (!type) return null;
+    return new Blob([b.subarray(start, end)], { type });
+  }
+
+  function parseID3(b) {
+    const major = b[3], flags = b[5];
+    const tagEnd = Math.min(b.length, 10 + syncsafe(b, 6));
+    let p = 10;
+    if (flags & 0x40) p += major === 4 ? syncsafe(b, 10) : 4 + u32(b, 10);
+    let found = null;
+    const hdLen = major === 2 ? 6 : 10;
+    while (p + hdLen <= tagEnd) {
+      if (b[p] === 0) break; // 填充区
+      const id = major === 2 ? String.fromCharCode(b[p], b[p + 1], b[p + 2]) : fourcc(b, p);
+      let size;
+      if (major === 2) size = (b[p + 3] << 16) + (b[p + 4] << 8) + b[p + 5];
+      else if (major === 4 && !(b[p + 4] & 0x80 || b[p + 5] & 0x80 || b[p + 6] & 0x80 || b[p + 7] & 0x80)) size = syncsafe(b, p + 4);
+      else size = u32(b, p + 4); // v2.3，或写错成普通整数的 v2.4
+      if (!/^[A-Z0-9]+$/.test(id) || size <= 0 || p + hdLen + size > tagEnd) break;
+      const ds = p + hdLen, de = ds + size;
+      if (id === 'APIC' || id === 'PIC') {
+        let q = ds;
+        if (major === 4 && (b[p + 9] & 0x01)) q += 4; // 数据长度指示
+        const enc = b[q++];
+        if (major === 2) q += 3; // 图片格式 3 个字符
+        else { while (q < de && b[q] !== 0) q++; q++; } // MIME
+        const picType = b[q++];
+        if (enc === 1 || enc === 2) { while (q + 1 < de && !(b[q] === 0 && b[q + 1] === 0)) q += 2; q += 2; }
+        else { while (q < de && b[q] !== 0) q++; q++; }
+        const img = imgFrom(b, q, de);
+        if (img && (picType === 3 || !found)) { found = img; if (picType === 3) break; }
+      }
+      p = de;
+    }
+    return found;
+  }
+
+  // 在 [start,end) 里找某个盒子，返回内容区间
+  function findBox(b, start, end, type) {
+    let p = start;
+    while (p + 8 <= end) {
+      let size = u32(b, p), hd = 8;
+      const t = fourcc(b, p + 4);
+      if (size === 1) { size = u32(b, p + 8) * 4294967296 + u32(b, p + 12); hd = 16; }
+      else if (size === 0) size = end - p;
+      if (size < hd || p + size > end) return null;
+      if (t === type) return { s: p + hd, e: p + size };
+      p += size;
+    }
+    return null;
+  }
+  function coverFromMoov(b) {
+    const moov = { s: 0, e: b.length };
+    const paths = [['udta', 'meta'], ['meta']];
+    for (let k = 0; k < paths.length; k++) {
+      let box = moov;
+      for (let j = 0; box && j < paths[k].length; j++) box = findBox(b, box.s, box.e, paths[k][j]);
+      if (!box) continue;
+      // meta 一般带 4 字节版本号；QuickTime 风格的没有
+      const ms = fourcc(b, box.s + 4) === 'hdlr' ? box.s : box.s + 4;
+      const ilst = findBox(b, ms, box.e, 'ilst');
+      const covr = ilst && findBox(b, ilst.s, ilst.e, 'covr');
+      const data = covr && findBox(b, covr.s, covr.e, 'data');
+      if (data) { const img = imgFrom(b, data.s + 8, data.e); if (img) return img; }
+    }
+    return null;
+  }
+  async function findCover(blob) {
+    const size = blob.size;
+    const head = await readU8(blob, 0, Math.min(size, 16));
+    if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33) { // "ID3"
+      const tagLen = 10 + syncsafe(head, 6);
+      const b = await readU8(blob, 0, Math.min(size, tagLen, 16 * 1048576));
+      return parseID3(b);
+    }
+    if (fourcc(head, 4) === 'ftyp') {
+      // 逐个读顶层盒子的头，找到 moov 再整段读入（moov 可能在文件开头或末尾）
+      let p = 0;
+      for (let n = 0; n < 64 && p + 8 <= size; n++) {
+        const h = await readU8(blob, p, Math.min(size, p + 16));
+        let len = u32(h, 0);
+        if (len === 1) len = u32(h, 8) * 4294967296 + u32(h, 12);
+        else if (len === 0) len = size - p;
+        if (len < 8) return null;
+        if (fourcc(h, 4) === 'moov') {
+          if (len > 32 * 1048576) return null;
+          const m = await readU8(blob, p, Math.min(size, p + len));
+          const r = findBox(m, 0, m.length, 'moov');
+          return r ? coverFromMoov(m.subarray(r.s, r.e)) : null;
+        }
+        p += len;
+      }
+    }
+    return null;
+  }
+
+  const extracting = {};
+  function embeddedCover(t) {
+    if (extracting[t.id]) return extracting[t.id];
+    const job = (async () => {
+      let rec = { none: true };
+      try {
+        let blob = t.id === state.currentId ? currentBlob : null;
+        if (!blob) {
+          blob = await store.get('blobs', t.id);
+          if (blob && !(blob instanceof Blob) && blob.buf) blob = new Blob([blob.buf], { type: blob.type || t.type || '' });
+        }
+        const raw = blob ? await findCover(blob) : null;
+        if (raw) rec = await squareJpeg(raw, 512);
+      } catch (e) { console.warn('封面提取失败', e); }
+      try {
+        if (rec instanceof Blob) await putPhoto('e:' + t.id, rec);
+        else await store.put('photos', rec, 'e:' + t.id);
+      } catch (e) { /* 存不下也没关系，下次再试 */ }
+      delete extracting[t.id];
+      return rec;
+    })();
+    extracting[t.id] = job;
+    return job;
+  }
+
+  // 优先级：这首歌的照片 > 歌单照片 > 内嵌封面 > 默认琥珀色贴纸
+  async function resolvePhoto(t) {
+    const keys = ['t:' + t.id];
+    if (state.contextId && state.contextId !== 'all' && state.playlists.has(state.contextId)) keys.push('p:' + state.contextId);
+    for (let i = 0; i < keys.length; i++) {
+      if (!photoKeys.has(keys[i])) continue;
+      const b = photoBlob(await store.get('photos', keys[i]));
+      if (b) return { key: keys[i], blob: b };
+    }
+    let rec = await store.get('photos', 'e:' + t.id);
+    if (rec === undefined) rec = await embeddedCover(t);
+    const b = photoBlob(rec);
+    return b ? { key: 'e:' + t.id, blob: b } : { key: '', blob: null };
+  }
+  async function refreshLabel(force) {
+    const seq = ++labelSeq;
+    const t = state.tracks.get(state.currentId);
+    let r = { key: '', blob: null };
+    if (t) { try { r = await resolvePhoto(t); } catch (e) { console.warn(e); } }
+    if (seq !== labelSeq) return;
+    if (!force && r.key === labelKey) return; // 没变化就不重设，避免闪一下
+    labelKey = r.key;
+    const img = $('labelPhoto'), lab = img.parentNode;
+    const old = labelUrl;
+    if (r.blob) {
+      labelUrl = URL.createObjectURL(r.blob);
+      img.src = labelUrl; img.hidden = false; lab.classList.add('has-photo');
+    } else {
+      labelUrl = null;
+      img.removeAttribute('src'); img.hidden = true; lab.classList.remove('has-photo');
+    }
+    if (old) URL.revokeObjectURL(old);
+  }
+
+  // 选照片
+  let photoTarget = null;
+  function pickPhoto(key) {
+    photoTarget = key;
+    const inp = $('photoInput');
+    inp.value = '';
+    inp.click();
+  }
+  $('photoInput').addEventListener('change', async (e) => {
+    const f = e.target.files && e.target.files[0];
+    const key = photoTarget;
+    photoTarget = null;
+    if (!f || !key) return;
+    try {
+      const jpg = await squareJpeg(f, 512);
+      await putPhoto(key, jpg);
+      e.target.value = '';
+      refreshLabel(true);
+      if (state.view === 'playlists' || state.view === 'playlist') render();
+      toast(key.charAt(0) === 'p' ? '歌单照片已换好' : '照片已换好');
+    } catch (err) {
+      console.error(err);
+      toast('这张照片读不出来，换一张试试');
+    }
+  });
+
+  function photoSheet() {
+    const t = state.tracks.get(state.currentId);
+    if (!t) { toast('先播放一首音频'); return; }
+    const pl = state.contextId !== 'all' ? state.playlists.get(state.contextId) : null;
+    const tk = 't:' + t.id, pk = pl ? 'p:' + pl.id : '';
+    // 恢复默认：移除最具体的那一层
+    let reset = '', resetNote = '';
+    if (photoKeys.has(tk)) { reset = tk; resetNote = '移除这首歌的照片'; }
+    else if (pk && photoKeys.has(pk)) { reset = pk; resetNote = '移除歌单的照片'; }
+    else if (labelKey === 'e:' + t.id) { reset = labelKey; resetNote = '不显示音频自带的封面'; }
+    const imgIcon = '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-8 8"/></svg>';
+    openSheet('唱片照片', `
+      <button class="sheet-item" data-a="track">${imgIcon}<span class="grow">为这首歌换照片</span></button>
+      ${pl ? `<button class="sheet-item" data-a="pl">${ICON.list}<span class="grow">为歌单「${esc(pl.name)}」换照片</span></button>` : ''}
+      ${reset ? `<button class="sheet-item" data-a="reset"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4h4"/></svg><span class="grow">恢复默认<small class="sheet-sub">${resetNote}</small></span></button>` : ''}
+      <p class="sheet-note" style="margin-top:10px">照片会裁成圆形，贴在唱片中心跟着转。</p>`,
+    (body) => {
+      body.onclick = (e) => {
+        const a = attrOf(e.target, '[data-a]', 'a');
+        if (!a) return;
+        closeSheet();
+        if (a === 'track') pickPhoto(tk);
+        if (a === 'pl') pickPhoto(pk);
+        if (a === 'reset') {
+          if (reset.charAt(0) === 'e') {
+            store.put('photos', { none: true }, reset).catch(() => {});
+            photoKeys.delete(reset); refreshLabel(true);
+          } else removePhoto(reset);
+          toast('已恢复默认');
+        }
+      };
+    });
+  }
+
+  // 长按唱盘约 0.5 秒打开照片面板（触摸和鼠标都支持）
+  (function () {
+    const deck = $('art');
+    let timer = null, sx = 0, sy = 0, lastTouch = 0;
+    const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    const start = (x, y) => {
+      cancel(); sx = x; sy = y;
+      timer = setTimeout(() => {
+        timer = null;
+        try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* 忽略 */ }
+        photoSheet();
+      }, 500);
+    };
+    const moved = (x, y) => { if (Math.abs(x - sx) > 10 || Math.abs(y - sy) > 10) cancel(); };
+    deck.addEventListener('touchstart', (e) => {
+      lastTouch = Date.now();
+      if (e.touches.length !== 1) { cancel(); return; }
+      start(e.touches[0].clientX, e.touches[0].clientY);
+    }, { passive: true });
+    deck.addEventListener('touchmove', (e) => { moved(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+    deck.addEventListener('touchend', () => { lastTouch = Date.now(); cancel(); });
+    deck.addEventListener('touchcancel', cancel);
+    deck.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || Date.now() - lastTouch < 800) return;
+      start(e.clientX, e.clientY);
+    });
+    deck.addEventListener('mousemove', (e) => { if (timer) moved(e.clientX, e.clientY); });
+    deck.addEventListener('mouseup', cancel);
+    deck.addEventListener('mouseleave', cancel);
+    deck.addEventListener('contextmenu', (e) => e.preventDefault());
+  })();
+
+  /* ---------------- 设置 ---------------- */
+  function settingsSheet() {
+    const draw = () => `
+      <button class="sheet-item" data-a="auto"><span class="grow">播放时打开唱盘<small class="sheet-sub">从列表点一首歌后，直接进入唱盘界面</small></span><span class="switch ${settings.autoOpen ? 'on' : ''}" role="switch" aria-checked="${settings.autoOpen}"></span></button>
+      <p class="sheet-note" style="margin-top:12px">小提示：在唱盘界面长按唱片，可以给这首歌或歌单换一张中心照片。</p>
+      <p class="sheet-version">随身听 ${APP_VERSION}</p>`;
+    openSheet('设置', draw(), (body) => {
+      body.onclick = (e) => {
+        const a = attrOf(e.target, '[data-a]', 'a');
+        if (a === 'auto') { settings.autoOpen = !settings.autoOpen; saveSettings(); body.innerHTML = draw(); }
+      };
+    });
+  }
+  $('settingsBtn').onclick = settingsSheet;
 
   /* ---------------- 播放 ---------------- */
   let objectUrl = null;
@@ -479,16 +835,18 @@
   function playFromView(id) {
     if (state.view === 'playlist') {
       const p = state.playlists.get(state.openPlaylistId);
-      playQueue(p.trackIds.slice(), p.trackIds.indexOf(id), p.id);
+      playQueue(p.trackIds.slice(), p.trackIds.indexOf(id), p.id, true);
     } else {
       const q = state.search.trim().toLowerCase();
       const ids = sortedTracks().filter((t) => !q || t.name.toLowerCase().includes(q)).map((t) => t.id);
-      playQueue(ids, ids.indexOf(id), 'all');
+      playQueue(ids, ids.indexOf(id), 'all', true);
     }
   }
 
-  function playQueue(ids, index, contextId) {
+  // fromList：从列表点歌时为 true，按设置自动打开唱盘
+  function playQueue(ids, index, contextId, fromList) {
     if (!ids.length || index < 0) return;
+    if (fromList && settings.autoOpen) $('player').hidden = false;
     state.queue = ids;
     state.contextId = contextId;
     settings.lastContext = contextId; saveSettings();
@@ -503,6 +861,7 @@
     let blob = await store.get('blobs', id);
     if (blob && !(blob instanceof Blob) && blob.buf) blob = new Blob([blob.buf], { type: blob.type || t.type || '' });
     if (!blob) { toast('找不到这个文件，请重新导入'); return; }
+    currentBlob = blob;
     state.queueIndex = index;
     state.currentId = id;
     settings.lastId = id; saveSettings();
@@ -638,6 +997,7 @@
     updateOptions();
     updatePlayState();
     updateProgress();
+    refreshLabel();
     if ('mediaSession' in navigator) {
       try {
         const base = new URL('icons/', location.href).href;
@@ -760,7 +1120,7 @@
     const { act, id } = el.dataset;
     if (act === 'play') {
       if (state.sortMode) return;
-      if (id === state.currentId) { $('player').hidden = false; if (audio.paused) audio.play().catch(() => {}); return; }
+      if (id === state.currentId) { if (settings.autoOpen) $('player').hidden = false; if (audio.paused) audio.play().catch(() => {}); return; }
       playFromView(id);
     }
     if (act === 'more') trackMenu(id);
@@ -781,7 +1141,7 @@
     }
   });
 
-  $('plPlayBtn').onclick = () => { const p = state.playlists.get(state.openPlaylistId); playQueue(p.trackIds.slice(), 0, p.id); };
+  $('plPlayBtn').onclick = () => { const p = state.playlists.get(state.openPlaylistId); playQueue(p.trackIds.slice(), 0, p.id, true); };
   $('plAddBtn').onclick = () => pickTracksSheet(state.playlists.get(state.openPlaylistId));
   $('plSortBtn').onclick = () => { state.sortMode = !state.sortMode; renderPlaylist(); };
   $('plMoreBtn').onclick = () => playlistMenu(state.openPlaylistId);
@@ -833,7 +1193,7 @@
   async function showStorage() {
     let el = document.querySelector('.storage');
     if (!el) { el = document.createElement('p'); el.className = 'storage'; $('viewLibrary').appendChild(el); }
-    if (!state.tracks.size) { el.textContent = ''; return; }
+    if (!state.tracks.size) { el.textContent = APP_VERSION; return; }
     const used = Array.from(state.tracks.values()).reduce((s, t) => s + t.size, 0);
     let txt = `${state.tracks.size} 个音频 · 占用 ${fmtSize(used)}`;
     try {
@@ -842,14 +1202,38 @@
         if (est.quota) txt += ` · 可用约 ${fmtSize(Math.max(0, est.quota - est.usage))}`;
       }
     } catch (e) { /* 忽略 */ }
-    el.textContent = txt;
+    el.textContent = txt + ' · ' + APP_VERSION;
+  }
+
+  /* ---------------- 新版本提示 ---------------- */
+  function showUpdate() {
+    const b = $('updateBar');
+    if (!b.hidden) return;
+    b.hidden = false;
+    b.onclick = () => { b.textContent = '正在更新…'; window.location.reload(); };
+  }
+  function setupUpdates() {
+    const sw = navigator.serviceWorker;
+    const hadController = !!sw.controller;
+    sw.addEventListener('controllerchange', () => { if (hadController) showUpdate(); });
+    sw.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      const watch = (w) => {
+        if (!w) return;
+        w.addEventListener('statechange', () => { if (w.state === 'installed' && sw.controller) showUpdate(); });
+      };
+      if (reg.waiting && sw.controller) showUpdate();
+      watch(reg.installing);
+      reg.addEventListener('updatefound', () => watch(reg.installing));
+      // 主屏幕 App 很少重新检查更新：每次回到前台时查一下
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
   }
 
   /* ---------------- 启动 ---------------- */
   async function init() {
     db = await openDB();
     if (!db) {
-      memory = { tracks: new Map(), blobs: new Map(), playlists: new Map() };
+      memory = { tracks: new Map(), blobs: new Map(), playlists: new Map(), photos: new Map() };
       const b = $('banner');
       b.hidden = false;
       b.textContent = '当前是预览环境，导入的音频只在本次打开期间有效。正式网址上会自动保存在手机里。';
@@ -859,13 +1243,14 @@
       tracks.forEach((t) => state.tracks.set(t.id, t));
       playlists.forEach((p) => state.playlists.set(p.id, p));
     } catch (e) { console.error(e); }
+    try { ((await store.keys('photos')) || []).forEach((k) => { if (/^[tp]:/.test(k)) photoKeys.add(k); }); } catch (e) { console.warn(e); }
     updateOptions();
     updatePlayState();
     render();
     showStorage();
     if (db && navigator.storage && navigator.storage.persist) { navigator.storage.persist().catch(() => {}); }
     if ('serviceWorker' in navigator && location.protocol === 'https:' && db) {
-      navigator.serviceWorker.register('sw.js').catch(() => {});
+      setupUpdates();
     }
   }
   init();
