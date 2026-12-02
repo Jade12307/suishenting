@@ -37,7 +37,7 @@
 
   /* ---------------- 存储层：IndexedDB，失败时退回内存 ---------------- */
   const DB_NAME = 'suishenting';
-  const APP_VERSION = 'v5 · 2026-11-28';
+  const APP_VERSION = 'v6 · 2026-12-02';
   let db = null;
   let memory = null; // 预览环境下的内存存储
 
